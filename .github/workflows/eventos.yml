@@ -9,6 +9,8 @@ on:
   push:
     paths:
       - "src/**"
+  schedule:
+    - cron: "*/5 * * * *" # remova após testar!
 
 jobs:
   cumprimentar:
