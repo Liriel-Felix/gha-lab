@@ -41,5 +41,16 @@ jobs:
           cache-dependency-path: requirements-dev.txt
       - name: Instalar dependências
         run: pip install -r requirements-dev.txt
-      - name: Rodar testes
-        run: pytest -v
+      - name: Rodar testes com cobertura
+        run: >-
+          pytest -v --cov=calc --cov-report=term-missing
+          --cov-report=html --cov-report=xml --cov-fail-under=90
+      - name: Publicar relatório de cobertura
+        if: matrix.os == 'ubuntu-latest' && matrix.python-version == '3.12'
+        uses: actions/upload-artifact@v7
+        with:
+          name: cobertura
+          path: |
+            htmlcov/
+            coverage.xml
+          retention-days: 7
