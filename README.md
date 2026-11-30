@@ -60,4 +60,16 @@ docker run --rm -v "$(pwd)":/app gha-lab-dev pytest -v
 `git commit` e `git push` são feitos **no seu computador**, onde estão as
 credenciais do GitHub.
 
+## Pipeline (entrega)
+
+| O quê | Onde |
+|---|---|
+| Pipeline verde | [Aba Actions](https://github.com/Liriel-Felix/gha-lab/actions/workflows/ci.yml) |
+| Página no GitHub Pages | <https://liriel-felix.github.io/gha-lab/> |
+| Release v0.1.0 | [Releases](https://github.com/Liriel-Felix/gha-lab/releases/tag/v0.1.0) |
+
+Fluxo do `ci.yml`: `lint` → `testes` (matriz 3.11/3.12/3.13 + Windows, cobertura ≥ 90%)
+→ `build` (`python -m build`) → na `main`: `pages` + `implantar` (environment `producao`);
+em tag `v*`: `release` com o `.whl` e o `.tar.gz`.
+
 Laboratório de GitHub Actions — DIMAp/IMD/UFRN.
