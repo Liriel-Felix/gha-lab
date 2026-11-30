@@ -6,11 +6,14 @@ on:
         description: "Quem você quer cumprimentar?"
         required: true
         default: "turma"
+        type: choice
+        options:
+          - turma
+          - professor
+          - monitores
   push:
     paths:
       - "src/**"
-  schedule:
-    - cron: "*/5 * * * *" # remova após testar!
 
 jobs:
   cumprimentar:
