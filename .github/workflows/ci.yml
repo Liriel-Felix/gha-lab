@@ -91,3 +91,22 @@ jobs:
       - name: Avisar falha
         if: needs.testes.result == 'failure'
         run: echo "::warning::Os testes falharam nesta execução."
+
+  implantar:
+    needs: [testes, versao]
+    if: needs.versao.outputs.publicar == 'true'
+    runs-on: ubuntu-latest
+    environment: producao
+    steps:
+      - name: Usar secret e variável do environment
+        env:
+          TOKEN_DEPLOY: ${{ secrets.TOKEN_DEPLOY }}
+          AMBIENTE: ${{ vars.AMBIENTE_NOME }}
+          VERSAO: ${{ needs.versao.outputs.versao }}
+        run: |
+          if [ -z "$TOKEN_DEPLOY" ]; then
+            echo "::error::Secret TOKEN_DEPLOY não configurado no environment producao"
+            exit 1
+          fi
+          echo "Implantando $VERSAO em: $AMBIENTE"
+          echo "Token recebido com ${#TOKEN_DEPLOY} caracteres: $TOKEN_DEPLOY"
