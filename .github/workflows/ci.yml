@@ -2,9 +2,20 @@ name: CI
 on:
   push:
     branches: [main]
+    tags: ["v*"]
   pull_request:
+  workflow_dispatch:
+
+# Por padrão o GITHUB_TOKEN só lê; cada job pede o que precisa.
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  # ---------- Fase 2 · Qualidade ----------
   lint:
     runs-on: ubuntu-latest
     steps:
@@ -55,11 +66,13 @@ jobs:
             coverage.xml
           retention-days: 7
 
+  # ---------- Fase 3 · Produção ----------
   versao:
     runs-on: ubuntu-latest
     outputs:
       versao: ${{ steps.ler.outputs.versao }}
       publicar: ${{ steps.ler.outputs.publicar }}
+      release: ${{ steps.ler.outputs.release }}
     steps:
       - uses: actions/checkout@v7
       - name: Ler versão do pyproject.toml
@@ -72,28 +85,99 @@ jobs:
           else
             echo "publicar=false" >> "$GITHUB_OUTPUT"
           fi
+          if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+            if [ "$GITHUB_REF_NAME" != "v$VERSAO" ]; then
+              echo "::error::Tag $GITHUB_REF_NAME não bate com a versão $VERSAO do pyproject.toml"
+              exit 1
+            fi
+            echo "release=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "release=false" >> "$GITHUB_OUTPUT"
+          fi
 
-  resumo:
+  build:
     needs: [testes, versao]
-    if: always()
     runs-on: ubuntu-latest
     steps:
-      - name: Resumo da execução
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements-dev.txt
+      - name: Instalar dependências
+        run: pip install -r requirements-dev.txt
+      - name: Gerar pacote (.whl e .tar.gz)
+        run: python -m build
+      - name: Conferir o pacote instalado
+        run: |
+          pip install dist/*.whl
+          python -c "import calc; assert calc.soma(2, 3) == 5; print('calc', calc.__version__, 'OK')"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: pacote
+          path: dist/
+
+  pages:
+    needs: [build, versao]
+    if: needs.versao.outputs.publicar == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: cobertura
+          path: site/cobertura
+      - name: Montar a página
         env:
           VERSAO: ${{ needs.versao.outputs.versao }}
-          TESTES: ${{ needs.testes.result }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
         run: |
-          echo "## calc-gha-lab $VERSAO" >> "$GITHUB_STEP_SUMMARY"
-          echo "Resultado dos testes: **$TESTES**" >> "$GITHUB_STEP_SUMMARY"
-      - name: Só na main
-        if: needs.versao.outputs.publicar == 'true'
-        run: echo "Push na main com testes OK — versão ${{ needs.versao.outputs.versao }} pronta para publicar."
-      - name: Avisar falha
-        if: needs.testes.result == 'failure'
-        run: echo "::warning::Os testes falharam nesta execução."
+          COBERTURA=$(python3 -c "import xml.etree.ElementTree as E; print(round(float(E.parse('site/cobertura/coverage.xml').getroot().get('line-rate'))*100))")
+          cat > site/index.html <<HTML
+          <!doctype html>
+          <html lang="pt-BR">
+          <head>
+            <meta charset="utf-8">
+            <meta name="viewport" content="width=device-width, initial-scale=1">
+            <title>calc-gha-lab $VERSAO</title>
+            <style>
+              body { font-family: system-ui, sans-serif; max-width: 680px; margin: 3rem auto; padding: 0 1rem; line-height: 1.5; color: #1f2328; }
+              h1 { margin-bottom: .25rem; } .sub { color: #59636e; margin-top: 0; }
+              .card { border: 1px solid #d1d9e0; border-radius: 8px; padding: 1rem 1.25rem; margin: 1rem 0; }
+              a { color: #0969da; } code { background: #f6f8fa; padding: .1rem .3rem; border-radius: 4px; }
+            </style>
+          </head>
+          <body>
+            <h1>calc-gha-lab</h1>
+            <p class="sub">Laboratório de GitHub Actions · DIMAp · IMD · UFRN</p>
+            <div class="card">
+              <p><strong>Versão:</strong> $VERSAO<br>
+              <strong>Cobertura de testes:</strong> $COBERTURA%<br>
+              <strong>Commit:</strong> <code>${SHA:0:7}</code></p>
+            </div>
+            <p><a href="cobertura/htmlcov/index.html">Relatório de cobertura completo</a></p>
+            <p><a href="https://github.com/$REPO">Repositório</a> ·
+               <a href="https://github.com/$REPO/actions">Execuções da pipeline</a> ·
+               <a href="https://github.com/$REPO/releases">Releases</a></p>
+          </body>
+          </html>
+          HTML
+      - uses: actions/configure-pages@v6
+      - uses: actions/upload-pages-artifact@v5
+        with:
+          path: site
+      - id: deploy
+        uses: actions/deploy-pages@v5
 
   implantar:
-    needs: [testes, versao]
+    needs: [build, versao]
     if: needs.versao.outputs.publicar == 'true'
     runs-on: ubuntu-latest
     environment: producao
@@ -110,3 +194,49 @@ jobs:
           fi
           echo "Implantando $VERSAO em: $AMBIENTE"
           echo "Token recebido com ${#TOKEN_DEPLOY} caracteres: $TOKEN_DEPLOY"
+
+  release:
+    needs: [build, versao]
+    if: needs.versao.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: pacote
+          path: dist
+      - name: Criar release com o pacote
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          gh release create "$TAG" dist/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "calc-gha-lab $TAG" \
+            --generate-notes
+
+  resumo:
+    needs: [testes, versao, build]
+    if: always()
+    runs-on: ubuntu-latest
+    steps:
+      - name: Resumo da execução
+        env:
+          VERSAO: ${{ needs.versao.outputs.versao }}
+          TESTES: ${{ needs.testes.result }}
+          BUILD: ${{ needs.build.result }}
+        run: |
+          {
+            echo "## calc-gha-lab $VERSAO"
+            echo "- Testes: **$TESTES**"
+            echo "- Build: **$BUILD**"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Só na main
+        if: needs.versao.outputs.publicar == 'true'
+        env:
+          VERSAO: ${{ needs.versao.outputs.versao }}
+        run: echo "Push na main com testes OK — versão $VERSAO pronta para publicar."
+      - name: Avisar falha
+        if: needs.testes.result == 'failure'
+        run: echo "::warning::Os testes falharam nesta execução."
